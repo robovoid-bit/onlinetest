@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Star grab</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #172554; color: #eef2ff; font: 16px ui-rounded, system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #hud { position: fixed; top: 10px; left: 12px; right: 12px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Game field"></canvas>
+<div id="hud"><span id="status">Connecting</span><span id="score"></span></div>
+<script>
+const W = 1600, H = 1000;
+const c = document.getElementById("c"), g = c.getContext("2d");
+const statusEl = document.getElementById("status"), scoreEl = document.getElementById("score");
+const room = new URLSearchParams(location.search).get("room") || "lobby";
+const others = new Map(), keys = {};
+let ws, me, star, target = null, ping = 0, pingAt = 0, sent = "", view = { s: 1, x: 0, y: 0 };
+
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?room=" + encodeURIComponent(room));
+  ws.onmessage = e => {
+    if (e.data === "pong") { ping = Math.round(performance.now() - pingAt); return; }
+    const m = JSON.parse(e.data);
+    if (m.t === "welcome") {
+      me = m.me; star = m.star; sent = "";
+      others.clear();
+      m.players.forEach(p => others.set(p.id, { ...p, dx: p.x, dy: p.y }));
+    } else if (m.t === "player") {
+      if (me && m.p.id === me.id) { me.score = m.p.score; return; }
+      const o = others.get(m.p.id);
+      others.set(m.p.id, { ...m.p, dx: o ? o.dx : m.p.x, dy: o ? o.dy : m.p.y });
+    } else if (m.t === "left") others.delete(m.id);
+    else if (m.t === "star") star = m.star;
+  };
+  ws.onclose = () => { me = null; others.clear(); setTimeout(connect, 2000); };
+}
+
+addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+addEventListener("blur", () => { for (const k in keys) keys[k] = false; target = null; });
+const aim = e => target = { x: (e.clientX - view.x) / view.s, y: (e.clientY - view.y) / view.s };
+c.onpointerdown = e => { c.setPointerCapture(e.pointerId); aim(e); };
+c.onpointermove = e => { if (target) aim(e); };
+c.onpointerup = c.onpointercancel = () => target = null;
+
+setInterval(() => {
+  if (!me || ws.readyState !== 1) return;
+  const now = JSON.stringify({ x: Math.round(me.x), y: Math.round(me.y) });
+  if (now !== sent) ws.send((sent = now));
+}, 66);
+setInterval(() => { if (ws.readyState === 1) { pingAt = performance.now(); ws.send("ping"); } }, 3000);
+
+function dot(x, y, hue, score, you) {
+  g.fillStyle = "hsl(" + hue + " 85% 62%)";
+  g.beginPath(); g.arc(x, y, 26, 0, 7); g.fill();
+  if (you) { g.strokeStyle = "#fff"; g.lineWidth = 6; g.stroke(); }
+  g.fillStyle = "#fff";
+  g.fillText((you ? "You " : "") + score, x, y - 40);
+}
+
+let last = performance.now();
+function frame(t) {
+  const dt = Math.max(0, Math.min(0.05, (t - last) / 1000)); last = t;
+  const r = devicePixelRatio || 1, cw = c.clientWidth, ch = c.clientHeight;
+  if (c.width !== Math.round(cw * r) || c.height !== Math.round(ch * r)) { c.width = Math.round(cw * r); c.height = Math.round(ch * r); }
+  view.s = Math.min(cw / W, (ch - 40) / H);
+  view.x = (cw - W * view.s) / 2; view.y = 40 + (ch - 40 - H * view.s) / 2;
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, cw, ch);
+  g.translate(view.x, view.y); g.scale(view.s, view.s);
+  g.fillStyle = "#1e3a8a"; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#60a5fa55";
+  for (let x = 100; x < W; x += 100) for (let y = 100; y < H; y += 100) g.fillRect(x - 3, y - 3, 6, 6);
+  g.font = "28px system-ui"; g.textAlign = "center";
+  if (me) {
+    let x = !!(keys.d || keys.arrowright) - !!(keys.a || keys.arrowleft);
+    let y = !!(keys.s || keys.arrowdown) - !!(keys.w || keys.arrowup);
+    const byKey = x || y;
+    if (!byKey && target) { x = target.x - me.x; y = target.y - me.y; }
+    const len = Math.hypot(x, y);
+    if (len) {
+      const step = byKey ? 360 * dt : Math.min(len, 360 * dt);
+      me.x = Math.max(0, Math.min(W, me.x + x / len * step));
+      me.y = Math.max(0, Math.min(H, me.y + y / len * step));
+    }
+    g.fillStyle = "#fde047"; g.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = i * Math.PI / 5 - Math.PI / 2, d = i % 2 ? 14 : 32;
+      g.lineTo(star.x + Math.cos(a) * d, star.y + Math.sin(a) * d);
+    }
+    g.fill();
+    for (const o of others.values()) {
+      const k = Math.min(1, dt * 15);
+      o.dx += (o.x - o.dx) * k; o.dy += (o.y - o.dy) * k;
+      dot(o.dx, o.dy, o.hue, o.score);
+    }
+    dot(me.x, me.y, me.hue, me.score, true);
+  }
+  statusEl.textContent = me ? "Room " + room + ", " + (others.size + 1) + " online, ping " + ping + " ms" : "Connecting";
+  scoreEl.textContent = me ? "Stars: " + me.score : "";
+  requestAnimationFrame(frame);
+}
+connect();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
